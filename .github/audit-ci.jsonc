@@ -20,6 +20,18 @@
       }
     },
     {
+      // https://github.com/advisories/GHSA-c859-jr93-m5j4
+      // vscode-languageclient 10.1.0 only calls Minimatch, makeRe, and match;
+      // it does not call the vulnerable minimatch.escape() function.
+      // Overriding to minimatch 11 removes makeRe and breaks glob registration.
+      // Reassess after updating vscode-languageclient.
+      "GHSA-c859-jr93-m5j4|vscode-languageclient>minimatch": {
+        "active": true,
+        "expiry": "2026-12-17T00:00:00Z",
+        "notes": "The client does not use minimatch.escape; retain glob registration."
+      }
+    },
+    {
       // https://github.com/advisories/GHSA-fc5q-39xc-vjpf
       // Picomatch 4.0.7 has no patched release as of November 18, 2026.
       // It is used by reviewed VSIX packaging globs and is not bundled in
