@@ -104,5 +104,5 @@ body:
         required: true
       - label: >-
             I have read and accepted the [Zensicals Terms of Service](https://zensical.org/terms/)
-            and the [Zensical Studio End User License Agreement](https://github.com/zensical/studio/blob/master/EULA.md).
+            and the [Zensical Studio End User License Agreement](https://zensical.org/studio/license/eula/).
         required: true
