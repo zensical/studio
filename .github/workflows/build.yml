@@ -154,6 +154,12 @@ jobs:
           path: ${{ runner.temp }}/npm-cache
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
 
+      - name: Check types
+        run: npm exec --no -- tsc --noEmit
+
+      - name: Run tests
+        run: npm test
+
       - name: Build artifact
         run: npm run vsix
 

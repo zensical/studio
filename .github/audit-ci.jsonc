@@ -2,54 +2,5 @@
   "$schema": "https://github.com/IBM/audit-ci/raw/main/docs/schema.json",
   "low": true,
   "package-manager": "npm",
-  "extra-args": ["--package-lock-only", "--ignore-scripts"],
-  "allowlist": [
-    {
-      // https://github.com/advisories/GHSA-g3hv-75wg-m249
-      // Reviewed with vscode-languageclient 10.1.0 and minimatch 10.2.6.
-      // Both client call sites use optimizationLevel's default of 1:
-      // lib/common/fileOperations.js and lib/common/utils/globPattern.js.
-      // The vulnerable preprocessing requires optimizationLevel >= 2.
-      // Minimatch 11 removes makeRe(), breaking client glob registration.
-      // Local registration tests pass with 10.2.6 and fail with 11.0.9.
-      // Reassess client options on updates; remove after a compatible fix.
-      "GHSA-g3hv-75wg-m249|vscode-languageclient>minimatch": {
-        "active": true,
-        "expiry": "2026-12-17T00:00:00Z",
-        "notes": "Vulnerable optimization is unused; retain rename support."
-      }
-    },
-    {
-      // https://github.com/advisories/GHSA-c859-jr93-m5j4
-      // vscode-languageclient 10.1.0 only calls Minimatch, makeRe, and match;
-      // it does not call the vulnerable minimatch.escape() function.
-      // Overriding to minimatch 11 removes makeRe and breaks glob registration.
-      // Reassess after updating vscode-languageclient.
-      "GHSA-c859-jr93-m5j4|vscode-languageclient>minimatch": {
-        "active": true,
-        "expiry": "2026-12-17T00:00:00Z",
-        "notes": "The client does not use minimatch.escape; retain glob registration."
-      }
-    },
-    {
-      // https://github.com/advisories/GHSA-fc5q-39xc-vjpf
-      // Picomatch 4.0.7 has no patched release as of November 18, 2026.
-      // It is used by reviewed VSIX packaging globs and is not bundled in
-      // the extension. The workflow rejects runtime Picomatch dependencies.
-      "GHSA-fc5q-39xc-vjpf|ovsx>@vscode/vsce>tinyglobby>fdir>picomatch": {
-        "active": true,
-        "expiry": "2026-12-02T00:00:00Z",
-        "notes": "Packaging-only dependency; remove when a patch is available."
-      }
-    },
-    {
-      // audit-ci 7.1.0 also reports this truncated duplicate path when
-      // tinyglobby and fdir share Picomatch. Keep the workflow's runtime check.
-      "GHSA-fc5q-39xc-vjpf|picomatch>": {
-        "active": true,
-        "expiry": "2026-12-02T00:00:00Z",
-        "notes": "Duplicate packaging path; runtime use remains blocked."
-      }
-    }
-  ]
+  "extra-args": ["--package-lock-only", "--ignore-scripts"]
 }
