@@ -34,7 +34,7 @@
   "dependencies": {
     "@zip.js/zip.js": "^2.25.1",
     "semver": "^7.8.4",
-    "tar": "^8.1.4",
+    "tar": "^8.1.5",
     "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
