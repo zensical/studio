@@ -31,6 +31,7 @@ package-lock.json
 
 # Sources
 src
+tests
 
 # Configuration
 .vscode

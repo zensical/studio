@@ -27,7 +27,8 @@
   "main": "dist/extension.js",
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --outfile=dist/extension.js --external:vscode",
-    "vsix": "npm run build && vsce package"
+    "vsix": "npm run build && vsce package",
+    "test:preview": "node --test tests/preview-review.test.mjs"
   },
   "dependencies": {
     "@zip.js/zip.js": "^2.8.26",
@@ -126,6 +127,14 @@
       {
         "command": "zensicalStudio.connections.copyTargetPath",
         "title": "Copy Path"
+      },
+      {
+        "command": "zensical.preview.node.accept",
+        "title": "Accept Change"
+      },
+      {
+        "command": "zensical.preview.node.reject",
+        "title": "Reject Change"
       }
     ],
     "menus": {
@@ -172,6 +181,14 @@
         },
         {
           "command": "zensicalStudio.connections.copyTargetPath",
+          "when": "false"
+        },
+        {
+          "command": "zensical.preview.node.accept",
+          "when": "false"
+        },
+        {
+          "command": "zensical.preview.node.reject",
           "when": "false"
         }
       ],
@@ -258,6 +275,18 @@
           "command": "zensicalStudio.connections.expandAll",
           "when": "view == zensicalStudio.connections",
           "group": "navigation@2"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "zensical.preview.node.accept",
+          "when": "webviewId == 'zensicalPreview' && studioNodeAccept",
+          "group": "zensical/critic@0"
+        },
+        {
+          "command": "zensical.preview.node.reject",
+          "when": "webviewId == 'zensicalPreview' && studioNodeReject",
+          "group": "zensical/critic@1"
         }
       ]
     },

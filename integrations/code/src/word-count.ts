@@ -27,7 +27,7 @@ import * as vscode from "vscode";
 import type { Disposable } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 
-import { getActivePreviewContext } from "./preview";
+import { getActivePreviewContext, onDidChangePreviewContext } from "./preview";
 
 /* ----------------------------------------------------------------------------
  * Types
@@ -77,6 +77,7 @@ export class WordCount implements Disposable {
     this.item.name = "Zensical Studio word count";
     this.disposables.push(
       this.item,
+      onDidChangePreviewContext(() => this.refresh()),
       vscode.window.onDidChangeActiveTextEditor(() => this.refresh()),
       vscode.workspace.onDidChangeTextDocument((event) => {
         if (
@@ -126,6 +127,7 @@ export class WordCount implements Disposable {
     const params = {
       uri,
       projections: preview?.projections ?? {},
+      criticMode: preview?.criticMode ?? null,
       ...(preview?.variant ? { variant: preview.variant } : {}),
     };
     try {
