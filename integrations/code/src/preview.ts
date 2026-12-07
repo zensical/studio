@@ -28,7 +28,9 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { ExtensionContext } from "vscode";
-import type { LanguageClient } from "vscode-languageclient/node";
+import type {
+  LanguageClient, WorkspaceEdit as ProtocolWorkspaceEdit,
+} from "vscode-languageclient/node";
 
 import { isSameUri } from "./extension/project-path";
 import { decodePreviewMessage } from "./preview-messages";
@@ -42,6 +44,7 @@ import type { PreviewActionContext } from "./preview-messages";
  * Mapping kind.
  */
 type MappingKind =
+  | "node"
   | "text"
   | "escapedText"
   | "rawHtmlText"
@@ -58,9 +61,30 @@ type MappingTarget =
  /* ------------------------------------------------------------------------ */
 
 /**
+ * Critic rendering mode.
+ */
+type CriticMode = "view" | "accept" | "reject";
+
+/**
+ * Source-backed node actions from Zensical Studio.
+ */
+interface PreviewNode {
+  htmlStart: number;
+  htmlEnd: number;
+  uri: string;
+  actions: Array<{ id: string; kind: "accept" | "reject" }>;
+}
+
+/**
  * Preview update from Zensical Studio.
  */
 interface PreviewUpdate {
+  critic?: {
+    configured: CriticMode;
+    mode: CriticMode;
+    controls?: boolean;
+  } | null;
+  nodes?: PreviewNode[];
   session: string;
   uri: string;
   version: number;
@@ -158,13 +182,31 @@ let activeSession: string | undefined;
  * Active preview context used by editor-side document statistics.
  */
 let activePreviewContext:
-  { uri: string; variant?: string; projections: Record<string, string> }
+  {
+    uri: string;
+    variant?: string;
+    criticMode?: CriticMode | null;
+    projections: Record<string, string>;
+  }
   | undefined;
 
 /**
  * Disposable for the preview update notification.
  */
 let notificationDisposable: vscode.Disposable | undefined;
+
+/**
+ * Notify editor-side consumers when the preview context changes.
+ */
+const previewContextChanged = new vscode.EventEmitter<void>();
+export const onDidChangePreviewContext = previewContextChanged.event;
+
+/**
+ * Resolve a node action against the active preview.
+ */
+let resolveNodeAction:
+  ((kind: "accept" | "reject", value: unknown) => Promise<void>)
+  | undefined;
 
 /* ----------------------------------------------------------------------------
  * Functions
@@ -179,6 +221,14 @@ let notificationDisposable: vscode.Disposable | undefined;
 export function registerPreviewCommand(
   context: ExtensionContext, getClient: () => LanguageClient | undefined,
 ) {
+  for (const kind of ["accept", "reject"] as const) {
+    context.subscriptions.push(
+      vscode.commands.registerCommand(
+        `zensical.preview.node.${kind}`,
+        (value: unknown) => resolveNodeAction?.(kind, value),
+      ),
+    );
+  }
   context.subscriptions.push(
     vscode.commands.registerCommand("zensical.preview.open", async () => {
       const editor = vscode.window.activeTextEditor;
@@ -220,6 +270,7 @@ export function registerPreviewCommand(
       let latestUpdate: PreviewUpdate | undefined;
       let updateTimer: ReturnType<typeof setTimeout> | undefined;
       let selectedVariant: string | undefined;
+      let selectedCritic: CriticMode | null = null;
       let availableVariants: string[] = [];
       let variantUpdateGeneration = 0;
       let actionContext: PreviewActionContext | undefined;
@@ -249,6 +300,7 @@ export function registerPreviewCommand(
           isSameDocumentUri(document.uri.toString(), uri),
         );
         if (document && update.version < document.version) return;
+        previewContextChanged.fire();
         actionContext = {
           session: update.session,
           uri,
@@ -261,9 +313,72 @@ export function registerPreviewCommand(
               panel.webview, update, uri, context.extensionUri,
             ),
             context: actionContext,
+            criticOverride: selectedCritic,
           },
         });
       };
+
+      resolveNodeAction = async (kind, value) => {
+        if (!value || typeof value !== "object") return;
+        const candidate = value as {
+          context: PreviewActionContext;
+          studioNodeAccept?: string;
+          studioNodeReject?: string;
+        };
+        if (!candidate.context || !isCurrentAction(candidate.context)) return;
+        const id = kind === "accept"
+          ? candidate.studioNodeAccept
+          : candidate.studioNodeReject;
+        const node = latestUpdate?.nodes?.find(node =>
+          node.actions.some(action => action.id === id && action.kind === kind),
+        );
+        if (!node || !id || !activeSession) return;
+        const snapshot = candidate.context;
+        try {
+          const document = await vscode.workspace.openTextDocument(
+            vscode.Uri.parse(node.uri),
+          );
+          if (document.languageId !== "python-markdown") {
+            throw new Error(
+              "Source edits require a document opened as Python Markdown.",
+            );
+          }
+          if (!isCurrentAction(snapshot)) return;
+          const version = document.version;
+          const edit = await client.sendRequest<ProtocolWorkspaceEdit | null>(
+            "zensical/preview/resolveAction",
+            {
+              session: activeSession,
+              actionId: id,
+              documentVersion: version,
+            },
+          );
+          if (!edit) {
+            throw new Error(
+              "This source is read-only or the preview is stale.",
+            );
+          }
+          const converted =
+            await client.protocol2CodeConverter.asWorkspaceEdit(edit);
+          if (!isCurrentAction(snapshot) || document.version !== version) {
+            throw new Error(
+              "The source changed. Retry from the updated preview.",
+            );
+          }
+          if (converted && !await vscode.workspace.applyEdit(converted)) {
+            throw new Error("The editor could not apply the change.");
+          }
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            "Unable to edit preview source: " +
+            (error instanceof Error ? error.message : String(error)),
+          );
+        }
+      };
+      panel.onDidDispose(() => {
+        resolveNodeAction = undefined;
+        previewContextChanged.fire();
+      });
 
       const sourceChanges = vscode.workspace.onDidChangeTextDocument(event => {
         if (
@@ -276,6 +391,7 @@ export function registerPreviewCommand(
       context.subscriptions.push(sourceChanges);
 
       // Generate a unique key for storing the selected variant
+      const criticStateKey = (uri: string) => `preview.critic.${uri}`;
       const variantStateKey = (uri: string) => `preview.variant.${uri}`;
 
       // Post the available variants and selected variant to the webview
@@ -330,6 +446,7 @@ export function registerPreviewCommand(
         activePreviewContext = {
           uri,
           variant: selectedVariant,
+          criticMode: selectedCritic,
           projections: {},
         };
         if (selectedVariant && availableVariants.includes(selectedVariant)) {
@@ -348,6 +465,7 @@ export function registerPreviewCommand(
           await client.sendRequest<void>(previewUpdate, {
             session: activeSession,
             variant: selectedVariant,
+            criticMode: selectedCritic,
             projections: {},
           });
         }
@@ -529,6 +647,36 @@ export function registerPreviewCommand(
             }
             return;
           }
+          if (message.type === "preview/select-critic") {
+            if (
+              !activeUri || !activeSession || !latestUpdate?.critic?.controls
+            ) return;
+            selectedCritic = message.mode === "project" ? null : message.mode;
+            activePreviewContext = {
+              uri: activeUri,
+              variant: selectedVariant,
+              criticMode: selectedCritic,
+              projections: {},
+            };
+            await context.workspaceState.update(
+              criticStateKey(activeUri), selectedCritic ?? undefined,
+            );
+            previewContextChanged.fire();
+            try {
+              await client.sendRequest<void>(previewUpdate, {
+                session: activeSession,
+                variant: selectedVariant,
+                criticMode: selectedCritic,
+                projections: {},
+              });
+            } catch (error) {
+              void vscode.window.showErrorMessage(
+                "Unable to change Critic mode: " +
+                (error instanceof Error ? error.message : String(error)),
+              );
+            }
+            return;
+          }
           if (message.type === "preview/select-variant") {
             if (
               !activeUri ||
@@ -545,6 +693,7 @@ export function registerPreviewCommand(
             activePreviewContext = {
               uri,
               variant: selectedVariant,
+              criticMode: selectedCritic,
               projections: {},
             };
             void context.workspaceState.update(
@@ -555,6 +704,7 @@ export function registerPreviewCommand(
               await client.sendRequest<void>(previewUpdate, {
                 session,
                 variant: selectedVariant,
+                criticMode: selectedCritic,
                 projections: {},
               });
             } catch (error) {
@@ -715,6 +865,12 @@ export function registerPreviewCommand(
             variantUpdateGeneration += 1;
             availableVariants = [];
             selectedVariant = undefined;
+            const persistedCritic = context.workspaceState.get<CriticMode>(
+              criticStateKey(uri),
+            );
+            selectedCritic = ["view", "accept", "reject"].includes(
+              persistedCritic ?? "",
+            ) ? persistedCritic ?? null : null;
             activePreviewContext = undefined;
             latestVersion = -1;
             latestUpdate = undefined;
@@ -742,6 +898,7 @@ export function registerPreviewCommand(
               activePreviewContext = {
                 uri,
                 variant: selectedVariant,
+                criticMode: selectedCritic,
                 projections: {},
               };
               if (
@@ -757,6 +914,7 @@ export function registerPreviewCommand(
                 {
                   uri,
                   projections: {},
+                  criticMode: selectedCritic,
                   ...(selectedVariant ? { variant: selectedVariant } : {}),
                 },
               );
@@ -817,6 +975,7 @@ export function registerPreviewCommand(
             activePreviewContext = {
               uri,
               variant: selectedVariant,
+              criticMode: selectedCritic,
               projections: {},
             };
             startingUri = undefined;
@@ -869,7 +1028,11 @@ export function registerPreviewCommand(
  */
 export function getActivePreviewContext(
   uri: string,
-): { variant?: string; projections: Record<string, string> } | undefined {
+): {
+  variant?: string;
+  criticMode?: CriticMode | null;
+  projections: Record<string, string>;
+} | undefined {
   if (activePreviewContext?.uri !== uri) return undefined;
   return activePreviewContext;
 }

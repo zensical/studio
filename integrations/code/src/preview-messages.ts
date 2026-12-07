@@ -48,6 +48,11 @@ export type PreviewMessage =
     end: number;
   }
   | {
+    type: "preview/select-critic";
+    context: PreviewActionContext;
+    mode: "project" | "view" | "accept" | "reject";
+  }
+  | {
     type: "preview/select-variant";
     context: PreviewActionContext;
     variant: string;
@@ -92,6 +97,15 @@ export function decodePreviewMessage(
         !fileUri(value.uri) ||
         !Number.isSafeInteger(value.end) ||
         (value.end as number) < 0
+      ) {
+        return undefined;
+      }
+      break;
+    case "preview/select-critic":
+      if (
+        !keys(value, ["type", "context", "mode"]) ||
+        typeof value.mode !== "string" ||
+        !["project", "view", "accept", "reject"].includes(value.mode)
       ) {
         return undefined;
       }

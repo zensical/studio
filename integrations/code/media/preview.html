@@ -83,13 +83,15 @@
         font-size: 0.85em;
       }
 
-      #preview-variant-control {
+      #preview-variant-control,
+      #preview-critic-control {
         align-items: center;
         display: none;
         gap: 0.3rem;
       }
 
-      #preview-variant {
+      #preview-variant,
+      #preview-critic {
         background: transparent;
         border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
         border-radius: 3px;
@@ -112,6 +114,10 @@
     <div id="preview-toolbar">
       <strong>Preview</strong>
       <span id="preview-resource-status" hidden></span>
+      <label id="preview-critic-control" for="preview-critic">
+        <span>Critic:</span>
+        <select id="preview-critic"></select>
+      </label>
       <label id="preview-variant-control" for="preview-variant">
         <span>Variant:</span>
         <select id="preview-variant"></select>
@@ -126,6 +132,28 @@
       let latestSession = null;
       const preview = document.getElementById("preview");
       const resourceStatus = document.getElementById("preview-resource-status");
+      const criticControl = document.getElementById("preview-critic-control");
+      const criticSelect = document.getElementById("preview-critic");
+      criticSelect.addEventListener("change", () => vscode.postMessage({
+        type: "preview/select-critic",
+        context: renderedContext,
+        mode: criticSelect.value,
+      }));
+
+      function updateCritic(update) {
+        criticControl.style.display = update.critic?.controls ? "flex" : "none";
+        criticSelect.replaceChildren(
+          ...["project", "view", "accept", "reject"].map(mode => {
+            const option = document.createElement("option");
+            option.value = mode;
+            option.textContent = mode === "project"
+              ? `Project (${update.critic?.configured ?? "view"})`
+              : mode[0].toUpperCase() + mode.slice(1);
+            option.selected = mode === (update.criticOverride ?? "project");
+            return option;
+          }),
+        );
+      }
       const variantControl = document.getElementById("preview-variant-control");
       const variantSelect = document.getElementById("preview-variant");
       const vscode = acquireVsCodeApi();
@@ -169,7 +197,9 @@
 
       function updateToolbar() {
         document.getElementById("preview-toolbar").style.display =
-          variantControl.style.display === "flex" || !resourceStatus.hidden
+          variantControl.style.display === "flex" ||
+          criticControl.style.display === "flex" ||
+          !resourceStatus.hidden
             ? "flex"
             : "none";
       }
@@ -209,6 +239,7 @@
               }
             }
             if (
+              name === "data-vscode-context" ||
               name.startsWith("on") ||
               scheme === "javascript:" ||
               scheme === "vbscript:" ||
@@ -218,6 +249,24 @@
               node.removeAttribute(attr.name);
             }
           }
+        }
+        const nativeNodes = new Map(
+          (update.nodes || []).map(node => [node.actions[0]?.id, node]),
+        );
+        for (const element of parsed.querySelectorAll("[data-studio-node]")) {
+          const node = nativeNodes.get(
+            element.getAttribute("data-studio-node"),
+          );
+          element.removeAttribute("data-studio-node");
+          if (!node) continue;
+          const context = { context: update.context };
+          for (const action of node.actions) {
+            context[
+              `studioNode${action.kind[0].toUpperCase()}${action.kind.slice(1)}`
+            ] = action.id;
+          }
+          element.dataset.vscodeContext = JSON.stringify(context);
+          element.tabIndex = 0;
         }
         for (const link of parsed.querySelectorAll("a[href]")) {
           const href = link.getAttribute("href")?.trim() ?? "";
@@ -499,7 +548,7 @@
         return index.indices[low];
       }
 
-      function decorateHtml(html, mappings) {
+      function decorateHtml(html, mappings, nodes) {
         const anchors = mappings
           .filter((mapping) =>
             ["text", "escapedText", "whitespace"].includes(mapping.kind),
@@ -523,28 +572,48 @@
           .sort((a, b) => a.htmlStart - b.htmlStart);
 
         const index = utf8Index(html);
-        const parts = [];
+        const insertions = [];
         let cursor = 0;
         for (const anchor of anchors) {
           const start = byteIndex(index, anchor.htmlStart);
           const end = byteIndex(index, anchor.htmlEnd);
           if (start < cursor || end <= start) continue;
-
-          parts.push(
-            html.slice(cursor, start),
-            '<span data-md-source-uri="',
-            String(anchor.uri),
-            '" data-md-source-start="',
-            String(anchor.start),
-            '" data-md-source-end="',
-            String(anchor.end),
-            '">',
-            html.slice(start, end),
-            "</span>",
-          );
+          const uri = String(anchor.uri)
+            .replaceAll("&", "&amp;")
+            .replaceAll('"', "&quot;");
+          insertions.push({
+            at: start,
+            order: 1,
+            text: `<span data-md-source-uri="${uri}" ` +
+              `data-md-source-start="${anchor.start}" ` +
+              `data-md-source-end="${anchor.end}">`,
+          });
+          insertions.push({ at: end, order: 0, text: "</span>" });
           cursor = end;
         }
-
+        for (const node of nodes) {
+          const start = byteIndex(index, node.htmlStart);
+          const end = byteIndex(index, node.htmlEnd);
+          const id = node.actions[0]?.id;
+          if (
+            !id ||
+            !/^[a-f0-9]+:[0-9]+$/.test(id) ||
+            !/^<[a-zA-Z][a-zA-Z0-9:-]*(?:\s|>)/.test(html.slice(start, end)) ||
+            html[end - 1] !== ">"
+          ) continue;
+          insertions.push({
+            at: html[end - 2] === "/" ? end - 2 : end - 1,
+            order: 0,
+            text: ` data-studio-node="${id}"`,
+          });
+        }
+        insertions.sort((a, b) => a.at - b.at || a.order - b.order);
+        const parts = [];
+        cursor = 0;
+        for (const insertion of insertions) {
+          parts.push(html.slice(cursor, insertion.at), insertion.text);
+          cursor = insertion.at;
+        }
         parts.push(html.slice(cursor));
         return parts.join("");
       }
@@ -705,6 +774,7 @@
             `${external.length === 1 ? "resource" : "resources"} (read-only)`
           : "";
         resourceStatus.title = external.join("\n");
+        updateCritic(update);
         updateToolbar();
 
         document.getElementById("preview-base").href = update.baseUri;
@@ -716,7 +786,10 @@
         renderedUri = update.uri;
         preview.replaceChildren(
           ...sanitizeHtml(
-            decorateHtml(update.html, update.mappings || []), update,
+            decorateHtml(
+              update.html, update.mappings || [], update.nodes || [],
+            ),
+            update,
           ),
         );
         typesetMath();
